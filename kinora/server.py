@@ -895,7 +895,7 @@ LOCAL_ONLY_ROUTES = {
     ("POST", "/api/cameras/{cam_id}/credentials"), ("DELETE", "/api/cameras/{cam_id}"),
     ("GET", "/api/setup/devices"), ("POST", "/api/setup/devices"), ("DELETE", "/api/setup/devices/{ip}"),
     ("GET", "/api/setup/devices/qr"),
-    ("POST", "/api/setup/devices/dismiss"), ("PUT", "/api/setup/sharing"),
+    ("POST", "/api/setup/devices/dismiss"), ("PUT", "/api/setup/sharing"), ("GET", "/api/setup/logs"),
 }
 NO_BODY_ROUTES = {"/api/export/{id}/cancel"}   # body-less POST from the page: the Origin check still applies
 CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -1073,6 +1073,8 @@ def make_app(background=True):
         web.delete("/api/setup/devices/{ip}", devices_api.remove_device),
         web.post("/api/setup/devices/dismiss", devices_api.dismiss_device),
         web.put("/api/setup/sharing", devices_api.set_sharing),
+        # the Diagnostics pane: the service log, redacted (kinora/logview.py); an admin route, so it is not in REMOTE_ROUTES
+        web.get("/api/setup/logs", setup_api.logs),
     ])
     return app
 

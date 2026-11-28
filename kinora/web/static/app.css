@@ -318,6 +318,10 @@ dialog .row button.go{background:var(--c-accent);border-color:var(--c-accent);co
 .su-link{color:var(--md-sys-color-primary);text-decoration:underline}
 .su-meta{overflow-wrap:anywhere}
 .su-mono{font-family:var(--mono)}
+.su-log{max-height:60vh;overflow:auto;padding:var(--s-3) var(--s-4);border-radius:var(--md-sys-shape-corner-large);background:var(--md-sys-color-surface-container);font-family:var(--mono);font-size:var(--md-sys-typescale-body-small-size);overflow-wrap:anywhere}
+.su-log-l{padding:2px 0;white-space:pre-wrap}
+.su-log-l.warn{color:var(--md-sys-color-warn)}
+.su-log-l.error{color:var(--md-sys-color-error);font-weight:600}
 .su-lead{max-width:60ch}
 .su-name{overflow-wrap:anywhere}
 .su-ok{color:var(--md-sys-color-ok)}

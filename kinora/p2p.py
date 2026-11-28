@@ -45,7 +45,7 @@ def request_session(tapo, ip):
     res = (r or {}).get("result") or {}
     if not res.get("sid") or res.get("is_ready") != 1:
         sock.close()
-        raise RuntimeError("request_p2p gave no ready session: %s" % {k: v for k, v in res.items() if k != "dev_nonce"})
+        raise RuntimeError("request_p2p gave no ready session: %s" % {k: v for k, v in res.items() if k not in ("dev_nonce", "sid")})
     return sock, res["sid"], (res["pri_ip"], int(res["pri_port"]))
 
 

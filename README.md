@@ -11,10 +11,20 @@ Nothing leaves the LAN and no TP-Link cloud session is used for video.
 - A login gate that stops the cameras from locking out after failed logins.
 
 ## Install
+On macOS, run Kinora as a background service that starts at login (`pipx install kinora-cams` is a placeholder name: the final PyPI name is not checked yet):
 ```bash
-pipx install kinora-cams   # placeholder distribution name: the final PyPI name is not checked yet
+pipx install kinora-cams
+kinora service install     # starts Kinora now and at each login; `kinora service status` prints the address
+```
+Then open http://localhost:8080 for the setup wizard. Logs, `stop`, `restart` and the rest are in [docs/OPERATIONS.md](docs/OPERATIONS.md#running-as-a-service-macos).
+
+On Linux, or to run Kinora in a terminal:
+```bash
+pipx install kinora-cams
 kinora                     # starts the server and opens http://localhost:8080 on the setup wizard
 ```
+**Menu bar (macOS, optional):** `pipx install 'kinora-cams[menubar]'` adds a menu bar extra that shows whether Kinora is running and offers Open Kinora, Start, Stop, Restart, the logs, Other devices and Launch at login. Install it with `kinora service install --menubar`. It only controls the service and never starts a server or contacts a camera.
+
 Kinora needs FFmpeg on your PATH (macOS: `brew install ffmpeg`; Debian/Ubuntu: `sudo apt install ffmpeg`). Run `kinora doctor` for a plain checklist (Python, data folder, ffmpeg, keyring, port); it never contacts a camera. Options: `--port N`, `--no-browser`, `--home PATH`, `--allow IP`, `--host ADDR`, `--version`.
 
 **Use Kinora from other laptops:** open Settings (the gear), choose **Other devices**, and turn sharing **On**. Kinora then listens on this computer's home-network address (not the whole network). Open the address it shows on the other laptop, and allow that laptop here: when it tries to connect, it appears under *Waiting for approval* and you press **Allow**. Under the address, **Show QR code** draws a code that a phone camera can scan. Other laptops can watch recordings, go live and export, but cannot change settings or passwords, which stay on the server's own computer. Devices that are not allowed get a 403 with a short message. Only allow a device you recognise: anyone on your network can ask. Devices are allowed by IP address, so a device that takes over an allowed address gets that device's access. There is no login and traffic is plain HTTP, so only turn sharing on for a network you trust.

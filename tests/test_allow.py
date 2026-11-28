@@ -158,6 +158,14 @@ class Routes(unittest.TestCase):
             for method, canonical in sorted(server.LOCAL_ONLY_ROUTES):
                 self.assertEqual(run(method, concrete(canonical))[0], 403, f"{method} {canonical}")
 
+    def test_setup_logs_refused_to_an_allowed_remote_peer(self):
+        # the Diagnostics log is owner only: sharing on and the peer allowed still gets 403 (an admin route, not shared)
+        with allowed(LAN_PEER):
+            status, text, _ = run("GET", "/api/setup/logs")
+            self.assertEqual(status, 403)
+            self.assertIn("settings can only be changed on the computer running Kinora", text)
+            self.assertNotIn(("GET", "/api/setup/logs"), server.REMOTE_ROUTES)
+
     def test_unmatched_head_and_encoded_paths(self):
         with allowed(LAN_PEER):
             self.assertEqual(run("GET", "/api/nothing-here")[0], 403)
