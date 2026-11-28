@@ -13,6 +13,7 @@
 | `test_udt.py` | UDT loopback with 5% loss |
 | `test_p2p_setup.py` | P2P day-listing order |
 | `test_play.py` | HLS playback with a fake camera and real ffmpeg |
+| `test_play_audio.py` | HLS playback carries the camera's A-law audio as AAC (video only at 16/1 or when the first chunk has none) |
 | `test_prefetch.js` | prefetch and fast-forward policy |
 | `test_service.py` | macOS service: plist keys, throttle, KeepAlive, PATH, paths with spaces, secrets refused; launchctl argv and the lifecycle with a fake runner (never launchd); status parsing; non-macOS refusal; log rotation and tail; CLI service parsing and exit codes |
 | `test_menubar.py` | menu bar: state mapping and menu model with rumps stubbed; the request allow list (nothing but `ALLOWED_REQUESTS`, and polling never calls the lifecycle); login item; the menu bar LaunchAgent and install/uninstall |

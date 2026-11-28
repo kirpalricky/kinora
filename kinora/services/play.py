@@ -4,7 +4,8 @@ One Play per camera at most. It owns the camera's media lock (via kinora.camera.
 that camera are refused (not queued) while it runs. A single feeder task owns the whole P2P session; stop() cancels it and its `finally` tears everything
 down in a fixed order (media session -> loopback bridge -> UDT shutdown -> ffmpeg stdin closed so the playlist gets ENDLIST).
 Files of an ended session are kept for a few minutes (a viewer may still be playing its buffer) and removed later.
-Video only for now (the camera's G.711 audio is a separate step).
+Audio: the camera's G.711 audio (resp.audioPayload) goes to ffmpeg's second input (a pipe) and is encoded to AAC; only at normal speed (1/1), and only if
+the first video chunk carries audio. ffmpeg is therefore started on the first video chunk, not before.
 """
 import asyncio
 import json
@@ -31,6 +32,7 @@ MAX_RUN_S = 4 * 3600
 STALL_S = 20              # camera sends nothing for this long -> ended
 SETUP_TIMEOUT_S = 15
 WRITE_TIMEOUT_S = 10
+AUDIO_WAIT_S = 3          # at 1/1: video is held this long for the first audio payload; none -> video only
 MIN_SETUP_GAP_S = 2.0     # rapid scrubbing: spaced out, not refused
 MAX_STARTS_PER_MIN = 10
 LOCK_WAIT_S = 25          # a start waits this long for clip downloads that are already running (they finish within seconds)
@@ -88,6 +90,7 @@ class Play:
         self.started = time.time()
         self.ended_at = None
         self.proc = None
+        self.audio_w = None                     # write end of ffmpeg's audio pipe (None: no audio)
         self.task = None
         self.last_get = time.time()
         self.last_seg = time.time()             # last SEGMENT request (the playlist alone does not count: a paused page keeps polling it)
@@ -154,17 +157,57 @@ async def _next(gen, timeout, early_stop=None):
         raise
 
 
-async def _spawn_ffmpeg(p: Play):
+def _audio_input(payload_type):
+    """(ffmpeg raw format, rate) for the camera's G.711 payload; A-law 8 kHz unless pytapo says mu-law (same choice as its Convert)."""
+    if str(getattr(payload_type, "name", payload_type)).upper().startswith("PCMU"):
+        return "mulaw", 16000
+    return "alaw", 8000
+
+
+async def _spawn_ffmpeg(p: Play, audio=None):
+    """audio: None for video only, else the payload type of the camera audio -> second input on a pipe (p.audio_w is the write end)."""
     p.dir.mkdir(parents=True, exist_ok=True)
     log = open(p.dir / "ffmpeg.log", "wb")
-    p.proc = await asyncio.create_subprocess_exec(
-        ffmpeg_path(), "-v", "error", "-probesize", "600k", "-analyzeduration", "1M",
-        "-f", "mpegts", "-i", "pipe:0", "-map", "0:v", "-c:v", "copy",
-        "-f", "hls", "-hls_time", str(SEG_S), "-hls_list_size", "0", "-hls_playlist_type", "event",
-        "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", str(p.dir / "seg_%05d.ts"), str(p.dir / "index.m3u8"),
-        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=log)
-    log.close()
+    cmd = [ffmpeg_path(), "-v", "error", "-probesize", "600k", "-analyzeduration", "1M", "-f", "mpegts", "-i", "pipe:0"]
+    pass_fds, rfd = (), None
+    if audio is not None:
+        rfd, wfd = os.pipe()
+        os.set_blocking(wfd, False)          # a full pipe must never stall the video writer: audio is dropped instead
+        p.audio_w, pass_fds = wfd, (rfd,)
+        fmt, rate = _audio_input(audio)
+        cmd += ["-f", fmt, "-ar", str(rate), "-ac", "1", "-i", "pipe:%d" % rfd, "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k"]
+    else:
+        cmd += ["-map", "0:v", "-c:v", "copy"]
+    cmd += ["-f", "hls", "-hls_time", str(SEG_S), "-hls_list_size", "0", "-hls_playlist_type", "event",
+            "-hls_flags", "independent_segments+temp_file", "-hls_segment_filename", str(p.dir / "seg_%05d.ts"), str(p.dir / "index.m3u8")]
+    try:
+        p.proc = await asyncio.create_subprocess_exec(*cmd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL, stderr=log, pass_fds=pass_fds)
+    finally:
+        log.close()
+        if rfd is not None:
+            os.close(rfd)                    # the child has its own copy
     _pidfile(p.cid).write_text(str(p.proc.pid))
+
+
+def _close_audio(p: Play):
+    if p.audio_w is not None:
+        try:
+            os.close(p.audio_w)
+        except OSError:
+            pass
+        p.audio_w = None
+
+
+def _write_audio(p: Play, data):
+    """Best effort: a full pipe (ffmpeg behind) or a closed one drops the audio, never blocks or fails the video."""
+    if p.audio_w is None or not data:
+        return
+    try:
+        os.write(p.audio_w, data)
+    except BlockingIOError:
+        pass
+    except OSError:
+        _close_audio(p)
 
 
 def _ffmpeg_tail(p):
@@ -179,14 +222,15 @@ async def _feed(p: Play):
     cam = p.cam
     call = lambda fn: session.api(cam, fn)  # noqa: E731
     try:
-        await _spawn_ffmpeg(p)
-        _log(p, "started: ts=%s scale=%s %s ffmpeg pid %s" % (p.ts, p.scale, "direct" if p.direct else "p2p", p.proc.pid))
+        _log(p, "started: ts=%s scale=%s %s" % (p.ts, p.scale, "direct" if p.direct else "p2p"))
         days = p2p_media.day_list(p.ts)
         opener = p2p_media.open_direct if p.direct else p2p_media.open_playback
         async with opener(call, cam, days) as pc:
             _log(p, "session up, playback request sent")
             gen = pc.ms.transceive(pc.first_request(p.ts, p.scale))
             sent_play = False
+            held, audio_type, hold = [], None, False     # video held back while ffmpeg waits for the audio decision
+            held_since = time.time()
             t0 = time.time()
             last_report = time.time()
             try:
@@ -210,6 +254,7 @@ async def _feed(p: Play):
                         _log(p, "camera/pytapo ended the stream (chunks=%d bytes=%d)" % (p.chunks, p.bytes))
                         break
                     p.codes = pc.codes
+                    hold = False
                     if resp.session is not None and not sent_play:
                         sent_play = True
                         if getattr(pc, "needs_play", True):
@@ -219,6 +264,20 @@ async def _feed(p: Play):
                         if p.ready and not p.ready.done():
                             p.ready.set_result(True)
                     if resp.mimetype == "video/mp2t":
+                        if p.proc is None:
+                            # the C100's first chunks carry no audio: hold the video back until audio shows up (or AUDIO_WAIT_S pass), then start ffmpeg
+                            if not held:
+                                held_since = time.time()
+                            held.append((resp.plaintext, resp.audioPayload))
+                            if resp.audioPayload and audio_type is None:
+                                audio_type = resp.audioPayloadType or "PCMA"
+                                _log(p, "first audio payload at video chunk %d (%d bytes)" % (len(held), len(resp.audioPayload)))
+                            if p.scale == "1/1" and audio_type is None and time.time() - held_since < AUDIO_WAIT_S:
+                                hold = True
+                            else:
+                                with_audio = audio_type is not None and p.scale == "1/1"
+                                await _spawn_ffmpeg(p, audio_type if with_audio else None)
+                                _log(p, "ffmpeg pid %s, audio %s (held %d chunks)" % (p.proc.pid, "on" if with_audio else "off", len(held)))
                         if p.chunks == 0:
                             _log(p, "first video chunk: %d bytes, audio payload %d bytes" % (len(resp.plaintext), len(resp.audioPayload or b"")))
                             try:
@@ -236,8 +295,13 @@ async def _feed(p: Play):
                     if time.time() - last_report >= 5:
                         last_report = time.time()
                         _log(p, "fed %d chunks / %d bytes, segments=%d, ffmpeg %s" % (p.chunks, p.bytes, p.segments(), "alive" if p.proc and p.proc.returncode is None else "EXITED %s" % (p.proc.returncode if p.proc else None)))
-                    if resp.mimetype == "video/mp2t" and p.proc and p.proc.returncode is None:
-                        p.proc.stdin.write(resp.plaintext)
+                    if hold:
+                        pass
+                    elif resp.mimetype == "video/mp2t" and p.proc and p.proc.returncode is None:
+                        for vid, aud in (held if held else [(resp.plaintext, resp.audioPayload)]):
+                            _write_audio(p, aud)
+                            p.proc.stdin.write(vid)
+                        held.clear()
                         await asyncio.wait_for(p.proc.stdin.drain(), WRITE_TIMEOUT_S)
                     elif p.proc and p.proc.returncode is not None:
                         p.message = "ffmpeg stopped: " + _ffmpeg_tail(p)
@@ -246,6 +310,13 @@ async def _feed(p: Play):
                     if time.time() - t0 > MAX_RUN_S:
                         p.message = "maximum playback time reached"
                         break
+                if held and p.proc is None:        # the stream ended or stalled while video was held back for the audio decision: play it video only
+                    await _spawn_ffmpeg(p, None)
+                    _log(p, "ffmpeg pid %s, audio off (stream ended after %d held chunks)" % (p.proc.pid, len(held)))
+                    for vid, _aud in held:
+                        p.proc.stdin.write(vid)
+                    held.clear()
+                    await asyncio.wait_for(p.proc.stdin.drain(), WRITE_TIMEOUT_S)
             finally:
                 try:
                     await gen.aclose()
@@ -276,6 +347,7 @@ async def _feed(p: Play):
 async def _teardown(p: Play):
     """Always runs. The P2P context manager has already closed the media session, bridge and UDT by the time we get here."""
     proc = p.proc
+    _close_audio(p)
     if proc is not None:
         try:
             if proc.stdin and not proc.stdin.is_closing():
