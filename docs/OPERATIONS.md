@@ -53,6 +53,8 @@ The owner's watch-list for the first real use of the wizard on a new data folder
 - Note any model-mismatch or different-device warning on the page. It is a warning: nothing is changed automatically.
 
 ## Starting the server
+On macOS the everyday way to run Kinora is the background service (see "Running as a service (macOS)" below). Starting it from a terminal, as described here, stays the developer path and the way on Linux.
+
 Installed: `kinora` (opens a browser tab; `--no-browser`, `--port N`, `--home PATH`; `kinora doctor` checks Python, data folder, ffmpeg/ffprobe, keyring and port without contacting a camera; `KINORA_NO_BROWSER=1` also skips the tab). From a checkout: `.venv/bin/python server.py` (a shim for `kinora/server.py`). Then http://localhost:8080 (localhost only by default; the server checks Host and Sec-Fetch-Site). `--allow IP[/BITS]` (repeatable, or `KINORA_ALLOW`) lets those devices in from the network and makes the server listen on 0.0.0.0 (`--host`/`KINORA_HOST` overrides); allowed devices cannot use `/api/setup/*` or change cameras. Plain HTTP, no login: trusted networks only.
 
 Other computers: Settings > Other devices (`PUT /api/setup/sharing`, the allowed list in `HOME/devices.json`). Sharing off (the default): the server listens on 127.0.0.1 only. Sharing on: a second socket on this computer's LAN address (found by a UDP connect, no packet sent; never 0.0.0.0), and the Settings page shows `http://<address>:<port>`. A refused device is listed under *Waiting for approval* for 24 hours (memory only, at most 20 addresses; only requests whose Host names this computer by address or machine name are listed) until the owner allows it or dismisses it. The allowlist is by IP address: a device that takes over an allowed address gets that device's access. A remote peer may call only the routes in `REMOTE_ROUTES` (server.py: the page, the video and listing reads, playback, export and PTZ); every other route answers 403. Its Origin must equal its own `http://<Host>`. A connection that arrives on the network socket from this computer's own address is the owner's (local). Turning sharing off refuses the next request from another computer, closes the connections that arrived on the network socket (keep-alive included), and stops that socket; the loopback socket stays. A `--allow` / `--host` start replaces this: loopback plus the command-line address (one socket when the address is 0.0.0.0 or 127.0.0.1; a specific or IPv6 address also keeps 127.0.0.1) and a read-only switch. A bad `--host` exits with one line naming it.
@@ -67,6 +69,70 @@ First use after any change to login code:
 5. Wait 5 min before Living Room (`c200`), then Baby Room (`c199`).
 6. Any non-zero `blocked_for_s`: stop. Do not restart the server and do not run `tools/probe.py`.
 Each restart costs one login per camera on first use. Opening the UI right after a restart logs in to the selected camera.
+
+## Running as a service (macOS)
+`kinora service` runs the server as a per-user LaunchAgent (`com.kinora.server`): it starts at login and runs without a terminal. It is macOS only. Install and the other actions refuse on other systems with one line; on Linux keep starting `kinora` in a terminal.
+
+Commands (run them with the same `kinora` that you installed, see below):
+```bash
+kinora service install             # write the LaunchAgent and start the server now
+kinora service install --menubar   # also install the menu bar app (needs the menubar extra)
+kinora service status              # prints the address when running; exit 0 running, 1 not running, 2 error
+kinora service start               # start again after a stop (restart also works after a stop)
+kinora service stop                # stop now (see below: it comes back)
+kinora service restart             # kill the running server and start it again (launchctl kickstart -k)
+kinora service logs                # the last 200 lines of the log
+kinora service logs -f             # keep following the log (Ctrl+C)
+kinora service uninstall           # stop and remove the LaunchAgents (menu bar too)
+```
+
+**What the LaunchAgent does** (`~/Library/LaunchAgents/com.kinora.server.plist`, written atomically, mode 0644):
+- Runs `<python> -m kinora.cli --no-browser` with the data folder (absolute path), and `--port`, `--allow` and `--host` when they were set at install. No password is written to the plist: passwords stay in the Keychain or the wizard's store.
+- `RunAtLoad`: starts at login, and at install.
+- `KeepAlive` restarts the server only after a crash (a non-zero exit). A clean exit, such as `stop` or Quit, is not restarted.
+- `ThrottleInterval` 300 s: after a crash, launchd waits at least 5 minutes before it starts the server again. The reason is the login lockout: every start costs one login per camera on first use, and repeated failed logins lock the cameras out for about 30 minutes. A crash must never become a login loop. `kinora service status` shows "waiting to restart" during that wait.
+- `PATH` includes Homebrew (`/opt/homebrew/bin`, `/usr/local/bin`), so ffmpeg and ffprobe are found. `kinora doctor` must pass with that PATH (see the checklist below).
+- Logs go to `~/Library/Logs/Kinora/kinora.log`.
+- A start or restart logs in to no camera. Logins stay lazy: the UI causes them.
+- If another server holds the machine lock when the service starts (a terminal server, or a service from another checkout), the service retries for about 30 s, then stands down with exit 0 and the log line "another Kinora server is running; the service is standing down". Exit 0 means launchd does not restart it, so it does not loop.
+
+**The interpreter.** `install` records the Python that runs `kinora`. That Python must be able to import `kinora`: with pipx, install with `pipx install kinora-cams` and run `kinora service install` from that install. Install checks this first and refuses with one line, writing nothing, when kinora cannot be imported there. A development checkout needs `pip install -e .` in its venv first, so that the service imports the checkout. Reinstall after moving the interpreter, the data folder or `KINORA_HOME`, because the plist keeps the paths.
+
+**The data folder.** Install resolves the data folder the same way the terminal server does and writes it into the plist. So the service and a terminal server use the same folder, and the same cameras, settings and gate state. The service and a terminal server cannot run at the same time: the second one exits with "another Kinora server is already running on this machine" and the address of the running one. Stop the service before you start a terminal server.
+
+**`stop` is not permanent.** `stop` unloads the job, and launchd does not restart a job it was asked to stop. The LaunchAgent file stays, so the service starts again at the next login or with `kinora service start`. To keep it off, run `kinora service uninstall`. `restart` needs the job to be loaded: after a `stop`, use `start`.
+
+**Logs.**
+- `~/Library/Logs/Kinora/kinora.log`: the server's output, one line per event, line-buffered under the service. It rotates to `.1`, `.2`, `.3` (5 MB each, the oldest dropped), but only when the service starts: launchd keeps the file open while the server runs. A long run can take the file past 5 MB until the next start.
+- `~/Library/Logs/Kinora/menubar.log`: the menu bar app's output. Kinora does not rotate it.
+- **Settings > General > Diagnostics** shows the last 200 lines of `kinora.log`, newest at the bottom. Passwords and tokens are hidden, RTSP addresses are reduced to the host, and common lines are written in plain words (for example "Baby Room: the camera did not answer for thumbnails"). **Show raw** shows the same lines without the plain wording; they stay redacted. The pane reads the log when it opens and on **Refresh**, never on a timer. It answers only to the owner (not to Other devices). With no log file it says that logs are kept when Kinora runs as a service.
+
+**Menu bar extra (optional).** The menu bar app needs `rumps`, which is an optional extra. It must be in the same Python as the service:
+```bash
+pipx install 'kinora-cams[menubar]'     # or: pip install 'kinora-cams[menubar]' in a venv
+kinora service install --menubar        # a second LaunchAgent, com.kinora.menubar
+```
+Without the extra, `install --menubar` refuses before it writes anything, with the install line. `kinora menubar` runs the app in a terminal too. The app never starts a server; Start and Stop act on the service.
+- The state dot: ● running, ◐ starting (launchd runs it, the page does not answer yet), ○ stopped, ! error (launchd is waiting out a crash, or the last exit was an error). A camera's state does not change the dot.
+- Menu: Open Kinora, Start, Stop, Restart, Show logs (opens `kinora.log`), Other devices on or off, Launch at login, Quit menu bar. Errors show as notifications.
+- It polls every 5 s with local requests only: `GET /api/status` (answered without contacting a camera), `GET /api/setup/devices` (read only), and `launchctl print` (local to launchd). It changes Other devices (`PUT /api/setup/sharing`) only when you click it. It never logs in to a camera.
+- **Launch at login** is on when the menu bar's LaunchAgent is installed. Turning it on writes that file; the app starts at the next login. Turning it off removes the file, and the running menu bar keeps running until you Quit it or log out. Quit menu bar does not stop the server.
+
+**Limits of a plain LaunchAgent (no `.app`).** Kinora is not a double-clickable app bundle, so:
+- System Settings > Login Items lists the background item under the name of the Python executable (`python`), not "Kinora".
+- Keychain "Always Allow" is granted to the Python executable's path. If that Python changes (a pipx reinstall on another Python, a Homebrew upgrade), macOS asks again. A denied prompt makes Verify refuse the camera, as in the first-run notes; it is never read as a login failure.
+- The menu bar icon is a template image in the menu bar only; there is no Dock icon.
+
+**Supervised first use as a service (A8).** Done with the owner at the machine, after the first-use notes above. Agents do not run these steps and never contact a camera. Check `GET /api/status` first (every camera `connected:false`, `blocked_for_s 0`). Record each result with the date.
+1. **Same data folder.** The `--home` in the plist, `kinora service status` and the data folder line of `kinora doctor` name the same folder.
+2. **Keychain under launchd.** After `install`, approve any Keychain prompt with Always Allow. Settings shows both secrets of each camera and the TP-Link account as saved by the wizard (`wizard`, not `dev_override`). Do not press Verify for this check.
+3. **No camera login until the UI is used.** Before install, note each camera's login entries in `cache/meta/breaker.json` of the data folder (read only, never edit it). Compare after the service starts and after a restart: they must not change until the UI selects a camera, and then only the count of a camera the page used may change.
+4. **`kill -9` restarts exactly once.** Take the pid from `kinora service status`, run `kill -9 <pid>`. Expect one new pid, and that it then stays the same for at least a minute. A second kill within 5 minutes waits for the throttle, and status shows "waiting to restart". Any further restarts are a bug: stop and report.
+5. **`kickstart -k` timing.** Run `kinora service restart` and time how long until the page's `GET /api/status` answers again (`curl -s http://127.0.0.1:8080/api/status` in a loop). Write the seconds down; no login must happen by itself.
+6. **Reinstall while Live and playback are open.** Open Live on Kitchen and a Baby Room playback, then run `kinora service install`. Expect the server to stop and start again. Note what the page shows. Then the check of item 3 again.
+7. **Terminal server refused while the service runs.** Run `kinora` in a terminal. It must exit with the lock message and the address of the service, and start nothing.
+8. **`doctor` passes under launchd's PATH.** Use the Python path from the plist's first `ProgramArguments` entry: `env -i PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin HOME="$HOME" <python> -m kinora.cli doctor`. The ffmpeg and ffprobe lines must pass.
+9. **ffmpeg children are gone after stop.** With Live or playback open, run `kinora service stop`, then `pgrep -x ffmpeg` must print nothing.
 
 ## Cameras
 | id | Name | IP | Model, firmware | Notes |

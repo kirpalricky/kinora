@@ -1,4 +1,4 @@
-"""The `kinora` command: start the server, `--version`, `doctor`. Offline: doctor never contacts a camera.
+"""The `kinora` command: start the server, `--version`, `doctor`, `service`, `menubar`. Offline: doctor never contacts a camera.
 
 --port and --home are applied through KINORA_PORT / KINORA_HOME before kinora.config is imported (config reads
 them at import time), so every import of the heavy modules is lazy.
@@ -6,6 +6,7 @@ them at import time), so every import of the heavy modules is lazy.
 import argparse
 import ipaddress
 import os
+import re
 import shutil
 import socket
 import sys
@@ -24,7 +25,13 @@ def _version():
 
 def build_parser():
     p = argparse.ArgumentParser(prog="kinora", description="Kinora: scrubbable playback of Tapo camera SD cards, in your browser.")
-    p.add_argument("command", nargs="?", choices=["doctor"], help="doctor: check this computer is ready (no camera is contacted)")
+    p.add_argument("command", nargs="?", choices=["doctor", "service", "menubar"],
+                   help="doctor: check this computer is ready (no camera is contacted); "
+                        "service: run Kinora as a macOS background service (install, uninstall, start, stop, restart, status, logs); "
+                        "menubar: the menu bar controller for the service (macOS, pip install 'kinora-cams[menubar]')")
+    p.add_argument("action", nargs="?", help="for service: install, uninstall, start, stop, restart, status or logs")
+    p.add_argument("--menubar", action="store_true", help="with service install: also install the menu bar app as a second LaunchAgent (needs the menubar extra)")
+    p.add_argument("-f", "--follow", action="store_true", help="with service logs: keep printing new lines")
     p.add_argument("--port", type=int, help="port to listen on (default 8080, or KINORA_PORT)")
     p.add_argument("--allow", action="append", metavar="IP[/BITS]",
                    help="let another device use this server: its IP or a range such as 192.168.1.0/24 (repeatable, or KINORA_ALLOW); "
@@ -82,9 +89,50 @@ def _wait_then_open(port, url, opener=webbrowser.open, timeout=30.0):
     return False
 
 
+def _service_log_setup():
+    """Under launchd (KINORA_SERVICE=1): rotate the log (about 5 MB x 3) and flush every line.
+    Rotation happens only here, at start. launchd opened the log before this process started, so after the rename the
+    descriptors are pointed at the new file (dup2). A running server never rotates in-process.
+    Failure mode: if the open or a dup2 fails, fd 1/2 keep launchd's descriptor. After a rotation that descriptor points
+    at kinora.log.1, so output keeps going there and is not rotated again until a later start. The server still runs."""
+    from kinora import service
+    path = service.log_path()
+    try:
+        service.rotate_log(path, max_bytes=service.LOG_MAX_BYTES, keep=service.LOG_KEEP)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        os.close(fd)
+    except OSError:
+        pass   # logging must never stop the server
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
+
+
+def _acquire_service_lock(acquire=None, sleep=time.sleep, attempts=60):
+    """Under launchd: take the instance lock, retrying about every 0.5 s for ~30 s (a previous server may still be
+    exiting). False when it stays held: the caller stands down with exit 0, so KeepAlive does not restart it."""
+    from kinora import instance
+    acquire = instance.acquire if acquire is None else acquire
+    for i in range(attempts):
+        try:
+            acquire()
+            return True
+        except instance.AlreadyRunning:
+            if i < attempts - 1:
+                sleep(0.5)
+    return False
+
+
 def start(args):
     from kinora import config, instance
-    instance.startup()   # one server per machine, before kinora.server is imported
+    if os.environ.get("KINORA_SERVICE") == "1":
+        if not _acquire_service_lock():
+            print("another Kinora server is running; the service is standing down", file=sys.stderr, flush=True)
+            return 0
+        _service_log_setup()
+    else:
+        instance.startup()   # one server per machine, before kinora.server is imported
     from kinora import server
     url = f"http://127.0.0.1:{config.PORT}"
     on_started = None
@@ -95,6 +143,7 @@ def start(args):
     if config.ALLOW:
         print(f"Other devices allowed: {', '.join(str(n) for n in config.ALLOW)} (listening on {config.HOST}:{config.PORT})", flush=True)
     server.main(on_started=on_started)
+    return 0
 
 
 # ---- doctor ---------------------------------------------------------------------------------
@@ -162,16 +211,115 @@ def run_doctor(home=None, port=None, which=shutil.which, keyring_status=None, po
     return 1 if failed else 0
 
 
+SERVICE_ACTIONS = ("install", "uninstall", "start", "stop", "restart", "status", "logs")
+
+
+def service_command(args, ctl=None, out=print):
+    """`kinora service <action>`. Returns the exit code. ServiceError is printed on one stderr line, exit 2.
+    ctl: a service.Launchctl (or a stand-in for tests)."""
+    from kinora import service
+    action = args.action
+    try:
+        if action == "logs":
+            service.require_macos()
+            return _service_logs(args, out)
+        ctl = service.Launchctl() if ctl is None else ctl
+        if action == "install":
+            ctl.install(_service_program(service), menubar=args.menubar)
+            out(f"Kinora service installed and started. Logs: {service.log_path()}")
+            return 0
+        if action == "status":
+            st = ctl.status()
+            if st["state"] == "running":
+                from kinora import instance
+                pid = f" (pid {st['pid']})" if st.get("pid") else ""
+                out(f"Kinora is running{pid}: {instance.running_url()}")
+                return 0
+            if st["state"] == "waiting":   # launchd is throttling a restart after a crash: not running, so exit 1
+                out("Kinora is waiting to restart after a crash (launchd retries after ThrottleInterval)")
+                return 1
+            out("Kinora is not running" if st.get("plist") or st.get("installed") else "Kinora service is not installed")
+            return 1
+        if action == "uninstall":
+            ctl.uninstall()
+            out("Kinora service uninstalled.")
+        elif action == "start":
+            ctl.start()
+            out("Kinora service started.")
+        elif action == "stop":
+            ctl.stop()
+            out("Kinora service stopped.")
+        else:
+            ctl.restart()
+            out("Kinora service restarted.")
+        return 0
+    except service.ServiceError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+
+def _service_program(service):
+    """The server command the service will run, with the settings this process resolved: the data folder as an
+    absolute path (launchd starts in /), and the port, allowed devices and host from the environment (--flags are
+    already in it, see apply_env). Secrets never go in: only these settings are passed."""
+    from kinora import config
+    home = os.path.abspath(str(config.resolve_home()))
+    port = os.environ.get("KINORA_PORT") or None
+    allow = [a for a in re.split(r"[\s,]+", os.environ.get("KINORA_ALLOW", "")) if a]
+    host = os.environ.get("KINORA_HOST") or None
+    return service.server_program_args(port=int(port) if port else None, home=home, allow=allow, host=host)
+
+
+def _service_logs(args, out):
+    from kinora import service
+    path = service.log_path()
+    if args.follow:
+        try:
+            return service.follow_log(path=path)
+        except KeyboardInterrupt:
+            return 0
+    lines = service.read_log_tail(200, path=path)
+    if not lines and not path.exists():
+        out(f"no log yet: {path}")
+    for line in lines:
+        out(line)
+    return 0
+
+
+def _menubar_command():
+    from kinora import menubar, service
+    try:
+        return menubar.run()
+    except service.ServiceError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+
+
+def _check_action(parser, args):
+    if args.command == "service":
+        if args.action is None:
+            parser.error("kinora service needs an action: " + ", ".join(SERVICE_ACTIONS))
+        if args.action not in SERVICE_ACTIONS:
+            parser.error(f"unknown service action {args.action!r}: choose " + ", ".join(SERVICE_ACTIONS))
+    elif args.action is not None:
+        parser.error(f"{args.command} takes no action (got {args.action!r})")
+
+
 def main(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.version:
         print(f"kinora {_version()}")
         return 0
+    _check_action(parser, args)
     apply_env(args)
     if args.command == "doctor":
         return run_doctor()
-    start(args)
-    return 0
+    if args.command == "service":
+        return service_command(args)
+    if args.command == "menubar":
+        return _menubar_command()
+    return start(args)
 
 
 if __name__ == "__main__":

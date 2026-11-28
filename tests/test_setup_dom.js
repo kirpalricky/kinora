@@ -10,7 +10,7 @@ const check = (n, c) => { console.log((c ? 'PASS ' : 'FAIL ') + n); ok = ok && !
 
 // One top-level function of setup.js, by name (braces matched).
 function fnSource(name) {
-  const i = setupSrc.indexOf('\nfunction ' + name + '(');
+  const i = setupSrc.search(new RegExp('\\n(async )?function ' + name + '\\('));   // async functions too (loadLogs)
   if (i < 0) throw new Error('no function ' + name + ' in setup.js');
   const start = i + 1;
   let depth = 0;
@@ -182,7 +182,56 @@ const empty = d => d.ip === '' && d.name === '';
   check('theme fallback: the group offers Auto, Light, Dark and marks Auto', words.map(n => n.textContent).join(',') === 'Auto,Light,Dark' && words[0].attrs['aria-checked'] === 'true');
 }
 
+// ---- Diagnostics: the log pane (GET /api/setup/logs). Lines go in with textContent; Show raw swaps in the redacted raw;
+// the server is asked only when the pane opens and on Refresh ----
+const diagnosticsDone = (async () => {
+  const LOGS = ['h', 'btn', 'alertBox', 'section', 'paneDiagnostics', 'logsVisible', 'loadLogs', 'refreshLogs', 'toggleLogRaw'];
+  const textOf = n => typeof n === 'string' ? n : (n instanceof El ? n.textContent + n.children.map(textOf).join('') : '');
+  const c = load(LOGS, false);
+  const calls = [];
+  const wrap = () => { const w = c.h('div', {}, c.paneDiagnostics()); return w; };
+  c.SU.sel = 'diagnostics'; c.SU.view = 'settings';
+  check('diagnostics: the pane shows Loading until the first answer', textOf(wrap()).includes('Loading'));
+  c.api = async (m, u) => { calls.push(m + ' ' + u); return {ok: true, data: {path: '/logs/kinora.log', available: true, lines: [
+    {raw: 'rtsp://***@192.0.2.10:554/...', text: 'Baby Room: the camera did not answer for thumbnails', level: 'warn'},
+    {raw: 'plain <b>raw</b>', text: 'plain <b>text</b>', level: 'info'}]}}; };
+  let before = c.renders.length;
+  await c.loadLogs();
+  check('diagnostics: opening the pane asks once for the last 200 lines and redraws', calls.join() === 'GET /api/setup/logs?lines=200' && c.renders.length === before + 1);
+  let rows = find(wrap(), n => /^su-log-l/.test(n.className));
+  check('diagnostics: humanized text by default, one row per line, level as a class and data attribute', rows.length === 2
+    && rows[0].textContent === 'Baby Room: the camera did not answer for thumbnails' && rows[0].className === 'su-log-l warn' && rows[0].attrs['data-level'] === 'warn');
+  check('diagnostics: the text is set with textContent, so markup in a line stays text', rows[1].textContent === 'plain <b>text</b>' && rows[1].children.length === 0);
+  let box = find(wrap(), n => n.attrs.id === 'su-logs')[0];
+  check('diagnostics: the log box is focusable and named', !!box && box.attrs.tabindex === '0' && box.attrs['aria-label'] === 'Kinora log');
+  const raw = find(wrap(), n => n.attrs['data-focus'] === 'logs-raw')[0];
+  check('diagnostics: Show raw is a toggle that starts off', !!raw && raw.attrs['aria-pressed'] === 'false');
+  c.toggleLogRaw();
+  rows = find(wrap(), n => /^su-log-l/.test(n.className));
+  check('diagnostics: Show raw shows the already-redacted raw lines and is pressed', rows[0].textContent === 'rtsp://***@192.0.2.10:554/...'
+    && find(wrap(), n => n.attrs['data-focus'] === 'logs-raw')[0].attrs['aria-pressed'] === 'true');
+  before = c.renders.length;
+  await c.refreshLogs();
+  check('diagnostics: Refresh asks again (no timer), and nothing else asks', calls.length === 2 && c.renders.length === before + 1);
+  c.api = async () => ({ok: true, data: {path: null, lines: [], available: false}});
+  await c.loadLogs();
+  const empty = textOf(wrap());
+  check('diagnostics: a missing log is a friendly empty state with the service command, not an error', empty.includes('Logs are kept when Kinora runs as a service: run ')
+    && empty.includes('kinora service install') && !find(wrap(), n => n.attrs.role === 'alert').length);
+  c.api = async () => ({ok: false, text: 'Lost contact with the local server.'});
+  await c.loadLogs();
+  check('diagnostics: a failed read shows the error once, in an alert', find(wrap(), n => n.attrs.role === 'alert').length === 1
+    && textOf(wrap()).includes('Lost contact with the local server.'));
+  c.SU.sel = 'devices'; before = c.renders.length; calls.length = 0;
+  c.api = async (m, u) => { calls.push(m + ' ' + u); return {ok: true, data: {lines: [], available: true}}; };
+  await c.loadLogs();
+  check('diagnostics: an answer for a pane that is no longer open does not redraw the page', c.renders.length === before && calls.length === 1);
+  check('diagnostics: the pane renders text only (no innerHTML anywhere in the new code)', !/innerHTML/.test(fnSource('paneDiagnostics') + fnSource('loadLogs') + fnSource('refreshLogs')));
+})();
+
 function vmRead(ctx, name) { return vm.runInContext(name, ctx); }
 
-console.log(ok ? 'ALL PASS' : 'SOME FAILED');
-process.exit(ok ? 0 : 1);
+diagnosticsDone.then(() => {
+  console.log(ok ? 'ALL PASS' : 'SOME FAILED');
+  process.exit(ok ? 0 : 1);
+});

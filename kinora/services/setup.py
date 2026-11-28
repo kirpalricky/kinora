@@ -12,6 +12,7 @@ import re
 import secrets
 import shutil
 import time
+from pathlib import Path
 
 from aiohttp import web
 
@@ -598,3 +599,46 @@ async def delete_camera(request):
     except RuntimeError:
         removed_secret = False
     return web.json_response({"ok": True, "id": cam["id"], "secret_removed": removed_secret})
+
+
+# ---- diagnostics (Settings > Diagnostics): the service log, redacted and humanized (kinora/logview.py) ----------
+LOG_LINES_DEFAULT, LOG_LINES_MAX = 200, 1000
+LOG_LINE_CHARS = 2000   # a longer line is cut after redaction (never before: a cut could split a secret)
+
+
+def _cut(text):
+    return text if len(text) <= LOG_LINE_CHARS else text[:LOG_LINE_CHARS] + "…"
+
+
+def _display_path(path):
+    """The log path for the pane: under the home folder it reads ~/..., elsewhere it is the full path."""
+    home = Path.home()
+    try:
+        return "~/" + str(path.relative_to(home))
+    except ValueError:
+        return str(path)
+
+
+def _log_view(n):
+    from kinora import logview, service   # lazy: only this route reads the service log (and Linux can import this module)
+    path = service.log_path()
+    if not path.exists():
+        return {"path": None, "lines": [], "available": False}
+    lines = []
+    for raw in service.read_log_tail(n):
+        safe = _cut(logview.redact(raw))
+        text, level = logview.humanize(safe)
+        lines.append({"raw": safe, "text": _cut(text), "level": level})
+    return {"path": _display_path(path), "lines": lines, "available": True}
+
+
+async def logs(request):
+    """GET /api/setup/logs?lines=N: the last N lines (1..1000, default 200). Owner only (an admin route, not shared)."""
+    raw = request.query.get("lines", str(LOG_LINES_DEFAULT))
+    try:
+        n = int(raw)
+    except ValueError:
+        raise web.HTTPBadRequest(text="lines must be an integer") from None
+    n = min(max(n, 1), LOG_LINES_MAX)
+    data = await asyncio.to_thread(_log_view, n)
+    return web.json_response(data, headers={"Cache-Control": "no-store"})

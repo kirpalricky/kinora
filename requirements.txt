@@ -5,3 +5,4 @@ keyring==25.7.0
 psutil==7.2.2
 aiofiles==25.1.0
 segno==1.6.6
+# Optional, not pinned here: rumps (the menu bar extra, pip install 'kinora-cams[menubar]'; see pyproject.toml).

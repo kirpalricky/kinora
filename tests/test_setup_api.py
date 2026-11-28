@@ -1411,5 +1411,85 @@ class TplinkSaved(SetupCase):
         self.assertIn("camera account password", [c for c in status["cameras"] if c["id"] == cloud["id"]][0]["gate_reason"])
 
 
+class Diagnostics(SetupCase):
+    """GET /api/setup/logs: owner only, clamped line count, redacted end to end, available false without a log file."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        from kinora import service
+        self.log = self.home / "kinora.log"
+        p = mock.patch.object(service, "log_path", lambda home=None: self.log)
+        p.start()
+        self.addCleanup(p.stop)
+        config.CAMS["bb1"] = {"id": "bb1", "name": "Baby Room"}   # restored by _restore_tables
+
+    async def test_missing_file_is_available_false_not_an_error(self):
+        data = await self.ok("GET", "/api/setup/logs")
+        self.assertEqual(data, {"path": None, "lines": [], "available": False})
+
+    async def test_lines_default_clamp_and_bad_values(self):
+        self.log.write_text("".join(f"line {i}\n" for i in range(1500)), encoding="utf-8")
+        data = await self.ok("GET", "/api/setup/logs")
+        self.assertTrue(data["available"])
+        self.assertEqual(data["path"], str(self.log))
+        self.assertEqual(len(data["lines"]), 200)
+        self.assertEqual(data["lines"][-1], {"raw": "line 1499", "text": "line 1499", "level": "info"})   # newest last
+        self.assertEqual(len((await self.ok("GET", "/api/setup/logs?lines=5"))["lines"]), 5)
+        self.assertEqual(len((await self.ok("GET", "/api/setup/logs?lines=0"))["lines"]), 1)
+        self.assertEqual(len((await self.ok("GET", "/api/setup/logs?lines=99999"))["lines"]), 1000)
+        for bad in ("abc", "", "2.5"):
+            status, text = await self.call("GET", f"/api/setup/logs?lines={bad}", origin=None, ctype=None)
+            self.assertEqual(status, 400, bad)
+
+    async def test_secrets_never_leave_the_server(self):
+        fake_pw, fake_stok = "FAKE-PW-" + SENTINEL, "FAKESTOK" + SENTINEL
+        self.log.write_text("\n".join([
+            f"[thumb bb1 native] unsupported: refused for rtsp://rtspadmin:{fake_pw}@192.0.2.10:554/stream1",
+            f'{{"password": "{fake_pw}", "user": "u"}}',
+            f"GET https://192.0.2.10/stok={fake_stok}/ds",
+            f"TAPO_PASS={fake_pw} started",
+            "Kinora 1.1.2: http://127.0.0.1:8080  (Ctrl+C to stop)",
+        ]) + "\n", encoding="utf-8")
+        status, text = await self.call("GET", "/api/setup/logs", origin=None, ctype=None)
+        self.assertEqual(status, 200)
+        self.assertNotIn(SENTINEL, text)
+        self.assertNotIn("rtspadmin", text)
+        data = json.loads(text)
+        self.assertEqual(data["lines"][0], {"raw": "[thumb bb1 native] unsupported: refused for rtsp://***@192.0.2.10:554/...",
+                                            "text": "Baby Room: the camera did not answer for thumbnails", "level": "warn"})
+        self.assertEqual(data["lines"][1]["raw"], '{"password": "***", "user": "u"}')
+        self.assertEqual(data["lines"][4]["text"], "Kinora 1.1.2 is running at http://127.0.0.1:8080")
+
+    async def test_path_under_home_reads_with_a_tilde(self):
+        self.log.write_text("hello\n", encoding="utf-8")
+        with mock.patch("pathlib.Path.home", return_value=self.home):
+            data = await self.ok("GET", "/api/setup/logs")
+        self.assertEqual(data["path"], "~/kinora.log")
+
+    async def test_each_line_is_cut_after_redaction(self):
+        self.log.write_text("x" * 5000 + "\n", encoding="utf-8")
+        data = await self.ok("GET", "/api/setup/logs")
+        self.assertEqual(len(data["lines"][0]["raw"]), 2001)
+        self.assertTrue(data["lines"][0]["raw"].endswith("…"))
+
+    async def test_route_is_an_admin_route_not_shared(self):
+        self.assertNotIn(("GET", "/api/setup/logs"), server.REMOTE_ROUTES)
+        self.assertIn(("GET", "/api/setup/logs"), server.LOCAL_ONLY_ROUTES)
+
+    async def test_remote_peer_is_refused(self):
+        from aiohttp import web
+        from aiohttp.test_utils import make_mocked_request
+        from kinora import devices
+        from kinora.services import devices_api
+        transport = mock.Mock(get_extra_info=lambda k, d=None: ("192.0.2.60", 1234) if k == "peername" else d)
+        req = make_mocked_request("GET", "/api/setup/logs", headers={"Host": "192.0.2.1:8080"}, transport=transport,
+                                  app=server.app)
+        req._match_info = await server.app.router.resolve(req)
+        with mock.patch.object(devices, "sharing_on", return_value=True), mock.patch.object(devices, "is_allowed", return_value=True):
+            resp = await server.local_only(req, setup_api.logs)
+        self.assertEqual(resp.status, 403)
+        self.assertIn("settings can only be changed on the computer running Kinora", resp.text)
+
+
 if __name__ == "__main__":
     unittest.main()

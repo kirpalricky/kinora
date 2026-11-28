@@ -21,6 +21,9 @@ dependencies = [
     "segno>=1.6,<2",   # QR code of the Other devices address (pure Python, BSD-3-Clause)
 ]
 
+[project.optional-dependencies]
+menubar = ["rumps>=0.4"]   # the menu bar app (kinora menubar, macOS only); pip install 'kinora-cams[menubar]'
+
 [project.scripts]
 kinora = "kinora.cli:main"
 
@@ -28,7 +31,7 @@ kinora = "kinora.cli:main"
 include = ["kinora*"]
 
 [tool.setuptools.package-data]
-kinora = ["web/index.html", "web/static/*"]
+kinora = ["web/index.html", "web/static/*", "assets/*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "kinora.config.VERSION"}

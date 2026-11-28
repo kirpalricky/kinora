@@ -19,7 +19,9 @@ A local aiohttp server plus a single-page UI that plays back the SD cards of thr
 | Export, pan/tilt | `kinora/services/{export,ptz}.py` | `docs/codemap/backend.md` |
 | P2P/UDT transport for the C100 | `kinora/{p2p,p2p_media,udt}.py` | `docs/codemap/backend.md` |
 | Health checks, credentials | `kinora/{health,creds}.py` | `docs/codemap/backend.md` |
-| `kinora` command, `doctor`, browser open | `kinora/cli.py` | `docs/codemap/backend.md` |
+| `kinora` command, `doctor`, `service`, `menubar`, browser open | `kinora/cli.py` | `docs/codemap/backend.md` |
+| macOS background service (LaunchAgent), menu bar app, service log | `kinora/service.py`, `kinora/menubar.py`, menu bar icons in `kinora/assets/` | `docs/codemap/backend.md`, `docs/OPERATIONS.md` |
+| Diagnostics: log lines redacted and humanized (`GET /api/setup/logs`), Settings pane | `kinora/logview.py`, `kinora/services/setup.py` (`logs`), Diagnostics pane in `kinora/web/static/setup.js` | `docs/codemap/backend.md`, `docs/codemap/frontend.md` |
 | Packaging (wheel, entry point, package data) | `pyproject.toml`, `tests/package_smoke.sh` | `docs/OPERATIONS.md` |
 | Web UI (package data) | `kinora/web/index.html`, `kinora/web/static/app.js` | `docs/codemap/frontend.md` |
 | Tests | `tests/` | `docs/codemap/patterns.md` |
@@ -39,6 +41,7 @@ A local aiohttp server plus a single-page UI that plays back the SD cards of thr
 | Add a service | `patterns.md` (Recipes) |
 | Run or write tests | `patterns.md` (Tests) |
 | Lockouts, status, restarts | `OPERATIONS.md` |
+| Service, menu bar, service log, Diagnostics | `OPERATIONS.md` (Running as a service), `backend.md` (service.py, logview.py) |
 
 ## Keeping this index honest
 Run `/audit-codemap` to detect drift. Update the matching `docs/codemap/*.md` when you add, move or delete a module, route or camera flag.

@@ -305,11 +305,13 @@ function deviceLabel(d) { return d.name || d.ip; }
 // SU.view: a wizard step (prepare, account, add, verify) or settings. SU.sel: the Settings pane: a camera id, 'new',
 // 'account', 'computer', 'about' or ''. SU.edit: the one row in edit mode ('name:id', 'addr:id', 'live:id', 'acct').
 // SU.dev: the last GET /api/setup/devices answer (Other devices); SU.devForm: its Add a device draft, kept across redraws.
+// SU.logs: the last GET /api/setup/logs answer (Diagnostics); logRaw: show the redacted raw lines instead of the text.
 // SU.opener: the data-focus key of the control that opened the edit. SU.errs: messages by key. SU.saved: the key
 // that shows "Saved" once. SU.vs: this page's last Verify result per camera. SU.deadline and SU.span: sign-in waits.
 const SU = {state: null, playable: false, view: 'prepare', changed: false, busy: '', vs: {}, deadline: {}, span: {},
   authStop: '', add: null, uid: 0, sel: '', prevSel: '', newRow: null, edit: '', opener: '', errs: {}, saved: '',
-  screen: 'list', loadErr: '', dev: null, devForm: {ip: '', name: ''}, devDirty: false, devErr: ''};
+  screen: 'list', loadErr: '', dev: null, devForm: {ip: '', name: ''}, devDirty: false, devErr: '',
+  logs: null, logErr: '', logRaw: false};
 const byId = id => document.getElementById(id);
 const SVG_NS = 'http://www.w3.org/2000/svg';
 // Icons: 20px on a 24 grid, stroke currentColor, no fill. Built with createElementNS (h() cannot make SVG).
@@ -504,7 +506,7 @@ function renderTop() {
 // The title of the Settings pane (on a phone's detail screen the header shows it): the camera's name or the item's name.
 function paneTitle() {
   const c = SU.state && SU.state.cameras.find(x => x.id === SU.sel);
-  return c ? c.name : ({new: 'New camera', account: 'TP-Link account', computer: 'This computer', devices: 'Other devices', about: 'About this app'}[SU.sel] || 'Settings');
+  return c ? c.name : ({new: 'New camera', account: 'TP-Link account', computer: 'This computer', devices: 'Other devices', diagnostics: 'Diagnostics', about: 'About this app'}[SU.sel] || 'Settings');
 }
 // A help link for a prerequisite row (external, opens in a new tab); null when the row has none.
 function fixLink(r) {
@@ -545,6 +547,7 @@ function openSetup(view, sel) {
   }
   go(view);
   if (view === 'settings') loadDevices();
+  if (view === 'settings' && SU.sel === 'diagnostics') loadLogs();
 }
 function closeSetup() {
   if (SU.changed) { location.reload(); return; }   // the timeline reads cameras.json at start: reload to show the new list
@@ -948,7 +951,7 @@ function waitBar(c) {
 }
 function viewSettings() {
   const cams = SU.state.cameras;
-  if (!['account', 'computer', 'devices', 'about', 'new'].includes(SU.sel) && !cams.some(c => c.id === SU.sel)) SU.sel = pickSelection(cams);
+  if (!['account', 'computer', 'devices', 'diagnostics', 'about', 'new'].includes(SU.sel) && !cams.some(c => c.id === SU.sel)) SU.sel = pickSelection(cams);
   return h('div', {class: 'su-set', 'data-screen': SU.screen}, sideNav(cams),
     h('div', {class: 'su-pane', id: 'supane'}, h('div', {class: 'su-pane-in'}, paneFor(cams))));
 }
@@ -974,7 +977,7 @@ function sideNav(cams) {
   return h('nav', {class: 'su-side', 'aria-label': 'Settings', onkeydown: sideKeys},
     group('su-g-cam', 'Cameras', [camRows, addRow]),
     group('su-g-gen', 'General', [row('account', 'TP-Link account', {}), row('computer', 'This computer', {}),
-      row('devices', 'Other devices', {}), row('about', 'About', {})]));
+      row('devices', 'Other devices', {}), row('diagnostics', 'Diagnostics', {}), row('about', 'About', {})]));
 }
 function selectPane(sel) {
   const prior = SU.sel;
@@ -988,12 +991,14 @@ function selectPane(sel) {
     renderView('[data-focus="pane-title"]');
   } else renderView(`[data-focus="side:${sel}"]`);
   if (sel === 'devices') loadDevices();
+  if (sel === 'diagnostics') loadLogs();
 }
 function paneFor(cams) {
   if (SU.sel === 'new') return paneNew();
   if (SU.sel === 'account') return paneAccountPane();
   if (SU.sel === 'computer') return paneComputer();
   if (SU.sel === 'devices') return paneDevices();
+  if (SU.sel === 'diagnostics') return paneDiagnostics();
   if (SU.sel === 'about') return paneAbout();
   const c = cams.find(x => x.id === SU.sel);
   return c ? paneCamera(c) : paneEmpty();
@@ -1392,6 +1397,40 @@ function paneAbout() {
       h('p', {class: 'su-lead', text: "Watch the recordings on your Tapo cameras' SD cards, on this computer."}),
       version ? h('div', {class: 'su-card-s'}, cred('Version', version)) : null,
       h('p', {class: 'su-foot-note', text: SU_LEGAL})))];
+}
+// ---------- Diagnostics: the last lines of the Kinora log (GET /api/setup/logs, owner only). Read when the pane opens and on
+// Refresh only, never on a timer. The server sends each line redacted (raw) and humanized (text); Show raw swaps them.
+function logsVisible() {
+  return !byId('setup').hidden && SU.view === 'settings' && SU.sel === 'diagnostics' && (!narrow() || SU.screen === 'detail');
+}
+async function loadLogs() {
+  const r = await api('GET', '/api/setup/logs?lines=200');
+  if (r.ok && r.data && Array.isArray(r.data.lines)) { SU.logs = r.data; SU.logErr = ''; }
+  else SU.logErr = r.ok ? 'The log did not load. Try again.' : r.text;
+  if (!logsVisible()) return;
+  renderView();   // keeps the focused control (the Refresh button, say); a sidebar pick keeps its own focus too
+  const box = byId('su-logs');
+  if (box) box.scrollTop = box.scrollHeight;   // newest line at the bottom
+}
+function refreshLogs() { SU.logErr = ''; return loadLogs(); }
+function toggleLogRaw() { SU.logRaw = !SU.logRaw; renderView('[data-focus="logs-raw"]'); }
+function paneDiagnostics() {
+  const d = SU.logs;
+  const head = [h('div', {class: 'su-ident'}, h('h2', {class: 'su-id-name', text: 'Diagnostics', 'data-focus': 'pane-title', tabindex: '-1'})),
+    h('p', {class: 'su-lead', text: 'The latest lines of the Kinora log, newest at the bottom. Passwords and tokens are hidden.'})];
+  const bar = h('div', {class: 'su-bar'}, btn('Refresh', refreshLogs, 'ghost sm', {'data-focus': 'logs-refresh'}),
+    btn('Show raw', toggleLogRaw, 'ghost sm', {'data-focus': 'logs-raw', 'aria-pressed': SU.logRaw ? 'true' : 'false'}));
+  const body = [];
+  if (SU.logErr) body.push(alertBox('bad', 'alert', null, h('p', {text: SU.logErr}), {role: 'alert'}));
+  if (!d) body.push(h('p', {class: 'su-foot-note', text: 'Loading…'}));
+  else if (!d.available) body.push(h('p', {class: 'su-lead'}, 'Logs are kept when Kinora runs as a service: run ',
+    h('span', {class: 'su-mono', text: 'kinora service install'}), '.'));
+  else if (!d.lines.length) body.push(h('p', {class: 'su-foot-note', text: 'The log is empty so far.'}));
+  else body.push(h('div', {class: 'su-log', id: 'su-logs', role: 'log', tabindex: '0', 'aria-label': 'Kinora log'},
+    d.lines.map(l => h('div', {class: 'su-log-l ' + (l.level || 'info'), 'data-level': l.level || 'info',
+      text: SU.logRaw ? l.raw : l.text}))));
+  if (d && d.available && d.path) body.push(h('p', {class: 'su-foot-note su-mono', text: d.path}));
+  return [...head, section('Recent lines', h('div', {class: 'su-stack'}, bar, body))];
 }
 // ---------- Other devices: who may use this server from another computer (kinora/services/devices_api.py) ----------
 // Errors are kept under their row: SU.errs.sharing, .address, .pending, .list, .add. Every action answers with the

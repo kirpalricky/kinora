@@ -14,6 +14,9 @@
 | `test_p2p_setup.py` | P2P day-listing order |
 | `test_play.py` | HLS playback with a fake camera and real ffmpeg |
 | `test_prefetch.js` | prefetch and fast-forward policy |
+| `test_service.py` | macOS service: plist keys, throttle, KeepAlive, PATH, paths with spaces, secrets refused; launchctl argv and the lifecycle with a fake runner (never launchd); status parsing; non-macOS refusal; log rotation and tail; CLI service parsing and exit codes |
+| `test_menubar.py` | menu bar: state mapping and menu model with rumps stubbed; the request allow list (nothing but `ALLOWED_REQUESTS`, and polling never calls the lifecycle); login item; the menu bar LaunchAgent and install/uninstall |
+| `test_logview.py` | Diagnostics: redaction (no password, token or RTSP path survives) and the humanizing table |
 
 ## Recipes
 - **Add a camera method** (a new pytapo call): call it through `await session.api(cam, lambda t: t.method(...))` from a service. Never build a `Tapo(...)` yourself and never retry a login: the gate counts every login.
