@@ -195,7 +195,6 @@ async function init(){
     if(j===null) return; e.preventDefault(); k[j].focus(); };
   $('live').onclick=()=>{ const a=modeAction(liveOn,'live',onToday()); if(a==='start') startLive(); else if(a==='jump'){ day=new Date(); load({live:true}); } };
   $('recbtn').onclick=()=>{ if(modeAction(liveOn,'recorded',true)==='stop'){ stopLive(); setMsg(clips.length?'Pick a time on the timeline or an event':''); } };
-  $('sound').onclick=()=>{ v.muted=!v.muted; paintSound(); };   // Live only; starts muted (startLive)
   $('modeseg').onkeydown=e=>{ if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key)) return; e.preventDefault();
     const b=$(e.key==='ArrowLeft'||e.key==='Home'?'live':'recbtn'); b.focus(); b.click(); };
   resize(); load({live:true});
@@ -425,7 +424,6 @@ v.addEventListener('ended',()=>{ const n=cur&&nextWindow(cur); if(n){ freezeFram
 // the first frame of the next piece is on screen: release the held frame
 v.addEventListener('playing',()=>{ if(v.requestVideoFrameCallback) v.requestVideoFrameCallback(unfreeze); else setTimeout(unfreeze,80);
   if(!liveOn&&(cur||streamOn)) setBase({kind:'recorded',at:cur?cur.start:viewT}); });
-v.addEventListener('volumechange',()=>paintSound());   // the speaker button shows whether the sound is off
 
 /* ---------- streamed playback (P2P-only cameras: one session feeds an HLS stream on the server) ---------- */
 const postJSON=(u,b,extra={})=>fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b),...extra});
@@ -530,11 +528,9 @@ function stopLive(){
 function markMode(){ const l=$('live'), r=$('recbtn'), on=liveOn||liveWanted;
   l.classList.toggle('on',on); r.classList.toggle('on',!on);
   l.setAttribute('aria-checked',String(on)); r.setAttribute('aria-checked',String(!on));
-  l.tabIndex=on?0:-1; r.tabIndex=on?-1:0; paintSound(); }
+  l.tabIndex=on?0:-1; r.tabIndex=on?-1:0; }
 // Tooltip text for a control: data-tip (CSS ::after on hover and focus) and aria-description (screen readers).
 function setTip(el,t){ el.dataset.tip=t; el.setAttribute('aria-description',t); }
-// Speaker button (Live only): aria-pressed = sound on. Live starts muted; the button toggles v.muted.
-function paintSound(){ const b=$('sound'); b.hidden=!liveOn; b.setAttribute('aria-pressed',String(!v.muted)); b.dataset.tip=v.muted?'Sound off':'Sound on'; }
 // Status line: paints #livestat only when its copy or tone changes (never once a second).
 function setBase(st){ stBase=st; paintStatus(); }
 function paintStatus(){

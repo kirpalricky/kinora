@@ -88,7 +88,7 @@ check('no mode caption element and no hour subheads left in the page', !/id="mod
 const tagOf = id => (html.match(new RegExp('<[^>]*\\sid="' + id + '"[^>]*>')) || [''])[0];
 check('Live, Recordings and speed carry data-tip (no native title, so no double tooltip)', ['live', 'recbtn'].every(id => /data-tip="[^"]+"/.test(tagOf(id)) && !/\stitle=/.test(tagOf(id))) && /\stitle=/.test(tagOf('speed')) === false);
 check('status line element is present and hidden by default', /id="livestat"[^>]*\shidden/.test(html) && /id="camstat"/.test(html));
-check('speaker toggle: labelled, pressed state, tooltip, hidden outside Live', /<button[^>]*id="sound"[^>]*aria-label="Sound"[^>]*aria-pressed="[^"]+"[^>]*data-tip="[^"]+"[^>]*\shidden>/.test(html));
+check('no custom speaker button (the player\'s own controls mute)', !/id="sound"/.test(html) && !/paintSound/.test(src));
 
 check('events request has a 20 s client timeout that moves loading to the error state', /function armEventsGuard\(\)/.test(src) && /,20000\);/.test(src) && /EV_TIMEOUT/.test(src));
 
